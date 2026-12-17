@@ -78,8 +78,9 @@ wrangler login
 #    dans wrangler.toml, à la place de À_REMPLIR_A_LA_CREATION_DU_STOCKAGE
 wrangler kv namespace create COMPTES
 
-# 3. mettre le serveur en ligne
-wrangler deploy
+# 3. mettre le serveur en ligne (--x-provision=false : sans lui, wrangler vérifie
+#    l'espace R2 par l'API, ce qu'un jeton sans droit R2 ne peut pas faire)
+wrangler deploy --x-provision=false
 
 # 4. (vous) créer un jeton GitHub « fine-grained » limité au seul dépôt
 #    gapree-website, avec la permission Contents : Read and write et
@@ -156,8 +157,9 @@ node --test 'tests/serveur/*.test.mjs'
 - Une requête vers un Worker porte 100 Mo au plus (offres Free et Pro) : d'où les
   morceaux, et non un envoi d'un seul tenant.
 - Gratuit jusqu'à 10 Go stockés par mois, un million d'écritures et dix millions de
-  lectures par mois ; au-delà, 0,0185 $ par Go et par mois. La sortie de données
-  (le visionnage) est gratuite.
+  lectures par mois ; au-delà, 0,0185 $ par Go et par mois (0,015 $ pour ce compte
+  jusqu'au 15/03/2027). La sortie de données (le visionnage) est gratuite. Ce compte
+  porte d'autres espaces, plus lourds : les 10 Go gratuits y sont déjà pris.
 - Une vidéo envoyée puis abandonnée avant toute publication, sur un navigateur
   qui ne publie plus ensuite, reste dans R2 sans être citée : sans adresse
   publiée, elle ne se voit nulle part et ne coûte presque rien.
