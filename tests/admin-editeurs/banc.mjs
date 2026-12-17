@@ -122,7 +122,34 @@ function correspond(el, sel) {
   return true;
 }
 
-function fauxDocument(html, compteur) {
+/* Un lecteur vidéo qui « lit » le fichier choisi (retrouvé par son adresse
+   blob:) : ses dimensions et sa durée viennent du faux fichier (largeur,
+   hauteur, duree) ; un fichier marqué illisible déclenche une erreur. */
+function fausseVideo(objets) {
+  const v = cree("video", {}, null);
+  let src = "", instant = 0;
+  Object.defineProperty(v, "src", {
+    get() { return src; },
+    set(u) {
+      src = u;
+      const f = objets.get(u);
+      setTimeout(() => {
+        if (!f || f.illisible) { v.tire("error"); return; }
+        v.videoWidth = f.largeur || 1920;
+        v.videoHeight = f.hauteur || 1080;
+        v.duration = f.duree || 42;
+        v.tire("loadedmetadata");
+      }, 2);
+    }
+  });
+  Object.defineProperty(v, "currentTime", {
+    get() { return instant; },
+    set(x) { instant = x; setTimeout(() => v.tire("seeked"), 2); }
+  });
+  return v;
+}
+
+function fauxDocument(html, compteur, objets) {
   const racine = cree("html", {}, null);
   racine.estRacine = true;
   racine.innerHTML = html;
@@ -131,7 +158,7 @@ function fauxDocument(html, compteur) {
     getElementById: (id) => descendants(racine).find((e) => e.id === id) || null,
     querySelectorAll: (sel) => descendants(racine).filter((e) => correspond(e, sel)),
     querySelector: (sel) => descendants(racine).find((e) => correspond(e, sel)) || null,
-    createElement: (tag) => tag === "canvas"
+    createElement: (tag) => tag === "video" ? fausseVideo(objets) : tag === "canvas"
       ? {
           width: 0, height: 0,
           getContext: () => ({ fillRect() {}, drawImage() {}, fillStyle: "" }),
@@ -202,11 +229,15 @@ export async function ouvreBanc(options = {}) {
   const compteur = { n: 0 };
   const html = lit("admin/index.html");
   const corps = html.slice(html.indexOf("<body>") + 6, html.indexOf("<script"));
-  const document = fauxDocument(corps, compteur);
+  const objets = new Map();
+  const document = fauxDocument(corps, compteur, objets);
   const stock = new Map();
   /* Brouillon laissé par une session précédente (format de la réserve du navigateur). */
   if (options.brouillon) stock.set("gapree-demo-admin", JSON.stringify(options.brouillon));
   const publications = [], televersements = [], toasts = [], confirmations = [], minuteries = [], erreurs = [];
+  /* Le faux serveur des vidéos : ce que l'espace lui a demandé. */
+  const videos = { debuts: [], morceaux: [], fins: [], abandons: [], annules: [], enLigne: {}, retenir: false, retenus: [],
+    panne: null, refusDebut: null, refusFin: null };
   const raw = { delai: 0, delais: {}, echec: false, appels: 0, textes: Object.assign({}, options.textes || TEXTES_DE_TEST) };
   const contenu = options.contenu || contenuDeTest();
   const pause = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -241,11 +272,15 @@ export async function ouvreBanc(options = {}) {
     alert() {},
     setTimeout: (f, ms) => {
       if (ms >= 5000) { minuteries.push("minuterie " + ms + " ms"); return 0; }
-      return setTimeout(f, ms);
+      /* accelere : les attentes d'une seconde ou plus passent cent fois plus vite. */
+      return setTimeout(f, options.accelere && ms >= 1000 ? ms / 100 : ms);
     },
     clearTimeout,
     addEventListener() {},
-    URL: { createObjectURL: () => "blob:banc", revokeObjectURL() {} },
+    URL: {
+      createObjectURL: (f) => { const u = "blob:banc-" + (objets.size + 1) + "-" + Math.random().toString(36).slice(2, 6); objets.set(u, f); return u; },
+      revokeObjectURL: (u) => { objets.delete(u); }
+    },
     /* Une photo « décodée » : 4000 x 3000 points par défaut, après un délai réglable. */
     createImageBitmap: (f) => pause(f.delai || 5).then(() => {
       if (f.illisible) throw new Error("illisible");
@@ -294,7 +329,47 @@ export async function ouvreBanc(options = {}) {
         return Promise.resolve({ ok: true, commit: "commit-" + publications.length });
       },
       listeUtilisateurs: () => Promise.resolve([]),
-      deconnecte: () => Promise.resolve()
+      deconnecte: () => Promise.resolve(),
+      adresseVideo: (nom) => "https://serveur.invalid/videos/" + nom,
+      debutVideo: (nom, taille) => {
+        videos.debuts.push({ nom, taille });
+        if (videos.refusDebut) return Promise.reject(videos.refusDebut);
+        return Promise.resolve({ nom, envoi: "envoi-" + videos.debuts.length });
+      },
+      /* Un morceau : la moitié « part », puis il est confirmé ; videos.panne
+         (numero, essai) peut rendre une erreur { statut, message } ;
+         videos.retenus garde la confirmation jusqu'à ce que le test la lâche. */
+      envoieMorceau: (nom, envoi, numero, morceau, surProgression, controle) => new Promise((resolve, reject) => {
+        const essai = videos.morceaux.filter((m) => m.envoi === envoi && m.numero === numero).length + 1;
+        videos.morceaux.push({ nom, envoi, numero, taille: morceau.size, essai });
+        let fini = false;
+        if (controle) controle.annule = () => {
+          if (fini) return;
+          fini = true;
+          videos.annules.push(numero);
+          const e = new Error("Envoi arrêté.");
+          e.arrete = true;
+          reject(e);
+        };
+        if (surProgression) surProgression(Math.floor(morceau.size / 2));
+        const confirme = () => {
+          if (fini) return;
+          fini = true;
+          const panne = videos.panne && videos.panne(numero, essai);
+          if (panne) return reject(Object.assign(new Error(panne.message || "Le serveur est injoignable. Vérifiez la connexion internet."), panne.statut ? { statut: panne.statut } : {}));
+          resolve({ numero, etag: "etag-" + envoi + "-" + numero });
+        };
+        if (videos.retenir) videos.retenus.push(confirme); else setTimeout(confirme, 1);
+      }),
+      finVideo: (nom, envoi, morceaux) => {
+        videos.fins.push({ nom, envoi, morceaux: JSON.parse(JSON.stringify(morceaux)) });
+        if (videos.refusFin) return Promise.reject(videos.refusFin);
+        const taille = morceaux.reduce((s, m) => s + videos.morceaux.filter((x) => x.envoi === envoi && x.numero === m.numero).pop().taille, 0);
+        videos.enLigne[nom] = taille;
+        return Promise.resolve({ nom, taille });
+      },
+      abandonVideo: (nom, envoi) => { videos.abandons.push({ nom, envoi }); return Promise.resolve(); },
+      tailleVideoEnLigne: (nom) => Promise.resolve(videos.enLigne[nom] || null)
     }
   };
   fenetre.window = fenetre;
@@ -305,7 +380,7 @@ export async function ouvreBanc(options = {}) {
 
   const el = (id) => document.getElementById(id);
   const banc = {
-    fenetre, document, publications, televersements, toasts, confirmations, minuteries, erreurs, raw, pause, el,
+    fenetre, document, publications, televersements, toasts, confirmations, minuteries, erreurs, raw, pause, el, videos,
     contenu,
     /* Un clic sur un bouton désactivé ne fait rien, comme dans un navigateur. */
     clic(cible) {

@@ -133,9 +133,73 @@
       corps: {
         message: changements.message,
         fichiers: changements.fichiers,
-        suppressions: changements.suppressions
+        suppressions: changements.suppressions,
+        videosRetirees: changements.videosRetirees || []
       }
     });
+  }
+
+  /* --- vidéos : envoyées en morceaux dès qu'elles sont choisies ------------ */
+
+  /* Adresse publique d'une vidéo déposée, servie par le serveur. */
+  function adresseVideo(nom) {
+    return serveur() + "/videos/" + encodeURIComponent(nom);
+  }
+
+  function debutVideo(nom, taille) {
+    return appel("/video/debut", { method: "POST", corps: { nom: nom, taille: taille } });
+  }
+
+  /* Un morceau de la vidéo, avec la part déjà partie au fil de l'envoi : sur
+     une connexion lente, un morceau de 8 Mo prend plus d'une minute, et la
+     jauge doit avancer pendant ce temps. controle.annule() l'interrompt. */
+  function envoieMorceau(nom, envoi, numero, morceau, surProgression, controle) {
+    return new Promise(function (resolve, reject) {
+      var xhr = new XMLHttpRequest();
+      xhr.open("POST", serveur() + "/video/morceau?nom=" + encodeURIComponent(nom)
+        + "&envoi=" + encodeURIComponent(envoi) + "&numero=" + numero);
+      if (jeton) xhr.setRequestHeader("Authorization", "Bearer " + jeton);
+      xhr.setRequestHeader("Content-Type", "application/octet-stream");
+      if (xhr.upload && surProgression) {
+        xhr.upload.onprogress = function (e) { if (e.lengthComputable) surProgression(e.loaded); };
+      }
+      xhr.onload = function () {
+        var donnees = {};
+        try { donnees = JSON.parse(xhr.responseText || "{}"); } catch (e) { donnees = {}; }
+        if (xhr.status >= 200 && xhr.status < 300) return resolve(donnees);
+        if (xhr.status === 401 && jeton) oublie();
+        var erreur = new Error(donnees.erreur || "Le serveur n'a pas répondu correctement.");
+        erreur.statut = xhr.status;
+        reject(erreur);
+      };
+      xhr.onerror = function () { reject(new Error("Le serveur est injoignable. Vérifiez la connexion internet.")); };
+      xhr.onabort = function () {
+        var arret = new Error("Envoi arrêté.");
+        arret.arrete = true;
+        reject(arret);
+      };
+      if (controle) controle.annule = function () { xhr.abort(); };
+      xhr.send(morceau);
+    });
+  }
+
+  function finVideo(nom, envoi, morceaux) {
+    return appel("/video/fin", { method: "POST", corps: { nom: nom, envoi: envoi, morceaux: morceaux } });
+  }
+
+  /* Un envoi qu'on arrête n'occupe plus de place chez R2 ; perdu, R2 l'efface
+     de lui-même au bout de sept jours. Silencieux par construction. */
+  function abandonVideo(nom, envoi) {
+    return appel("/video/abandon", { method: "POST", corps: { nom: nom, envoi: envoi } })
+      .catch(function () { /* rien à faire */ });
+  }
+
+  /* Taille d'une vidéo déjà en ligne, ou null : sert à reconnaître un
+     assemblage réussi dont la réponse s'est perdue. */
+  function tailleVideoEnLigne(nom) {
+    return fetch(adresseVideo(nom), { method: "HEAD", cache: "no-store" }).then(function (r) {
+      return r.ok ? parseInt(r.headers.get("Content-Length") || "", 10) || null : null;
+    }, function () { return null; });
   }
 
   window.GapreePublication = {
@@ -153,6 +217,12 @@
     retireUtilisateur: retireUtilisateur,
     televerse: televerse,
     journal: journal,
-    publie: publie
+    publie: publie,
+    adresseVideo: adresseVideo,
+    debutVideo: debutVideo,
+    envoieMorceau: envoieMorceau,
+    finVideo: finVideo,
+    abandonVideo: abandonVideo,
+    tailleVideoEnLigne: tailleVideoEnLigne
   };
 })();

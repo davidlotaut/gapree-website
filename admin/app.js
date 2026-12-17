@@ -7,7 +7,7 @@
 (function () {
   "use strict";
 
-  var VERSION = "2026-10-06-a";
+  var VERSION = "2026-12-17-a";
   var DEPOT_RAW = "https://raw.githubusercontent.com/davidlotaut/gapree-website/";
   var CLE_DEMO = "gapree-demo-admin";
 
@@ -450,10 +450,13 @@
   var COTE_VIGNETTE = 240;     // aperçu dans l'éditeur, jamais envoyé
   var TAILLE_PHOTO_MAX = 60 * 1024 * 1024;
 
+  /* image : une photo décodée, ou une vidéo arrêtée sur une image (ses
+     dimensions sont alors videoWidth et videoHeight). */
   function dessine(image, coteMax, qualite) {
-    var reduction = Math.min(1, coteMax / Math.max(image.width, image.height));
-    var largeur = Math.round(image.width * reduction);
-    var hauteur = Math.round(image.height * reduction);
+    var l = image.videoWidth || image.width, h = image.videoHeight || image.height;
+    var reduction = Math.min(1, coteMax / Math.max(l, h));
+    var largeur = Math.round(l * reduction);
+    var hauteur = Math.round(h * reduction);
     var toile = document.createElement("canvas");
     toile.width = largeur;
     toile.height = hauteur;
@@ -526,6 +529,251 @@
     if (octets < 1024 * 1024) return Math.max(1, Math.round(octets / 1024)) + " Ko";
     return (octets / (1024 * 1024)).toFixed(1).replace(".", ",") + " Mo";
   }
+
+  /* ------------------------------------------------------------------ vidéos
+
+     Une vidéo montée (CapCut, téléphone) part dès qu'elle est choisie, en
+     morceaux de 8 Mo, vers l'espace de stockage du serveur (décision David du
+     17/12/2026, à la demande de la mairie : YouTube bloquait une vidéo pour
+     les droits de sa musique). Trop lourde pour le dépôt du site, elle n'y
+     entre jamais : l'article ne garde que son nom (video_fichier), l'image de
+     sa première seconde (video_affiche, une photo comme les autres) et ses
+     dimensions, qui donnent au lecteur du site sa forme avant le chargement. */
+  var VIDEO_MAX = 1024 * 1024 * 1024;       // 1 Go, comme le serveur
+  /* R2 veut des morceaux de 5 Mo au moins, tous de la même taille sauf le dernier. */
+  var TAILLE_MORCEAU = 8 * 1024 * 1024;
+  var NOM_VIDEO = /^[a-z0-9][a-z0-9-]{0,100}\.(mp4|m4v|mov)$/;
+  /* Attentes avant de renvoyer un morceau perdu en route (coupure passagère,
+     serveur qui hoquette) ; au-delà, l'envoi s'arrête et se reprend d'un bouton. */
+  var ESSAIS_MORCEAU = [1000, 3000];
+  /* Au-delà, la vidéo part sans image d'affiche : ce navigateur ne sait pas la lire. */
+  var ATTENTE_IMAGE_VIDEO = 4000;
+  var COTE_AFFICHE = 1280;
+  /* Formats d'image d'une vidéo, lus dans sa description : seul le H.264 se lit
+     partout. Le HEVC (les vidéos de l'iPhone, ou un export « haute efficacité »)
+     est refusé par Firefox et par bien des ordinateurs Windows, l'AV1 par les
+     iPhone et les Mac d'avant 2023. */
+  var FORMATS_VIDEO = { avc1: "h264", avc3: "h264", hvc1: "hevc", hev1: "hevc", dvh1: "hevc", dvhe: "hevc", av01: "av1" };
+
+  function estVideo(fichier) {
+    return /^video\/(mp4|quicktime|x-m4v)$/.test(fichier.type || "") || /\.(mp4|m4v|mov)$/i.test(fichier.name || "");
+  }
+
+  function extensionVideo(fichier) {
+    var m = /\.(mp4|m4v|mov)$/i.exec(fichier.name || "");
+    if (m) return m[1].toLowerCase();
+    return fichier.type === "video/quicktime" ? "mov" : fichier.type === "video/x-m4v" ? "m4v" : "mp4";
+  }
+
+  /* Nom de la vidéo chez le serveur : le titre de l'article (sinon le nom du
+     fichier), suivi d'une marque unique, comme les photos. */
+  function nomVideo(titre, fichier) {
+    var base = String(titre || "").trim() || String(fichier.name || "").replace(/\.[^.]+$/, "");
+    var marque = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 7);
+    return slug(base).replace(/-+$/, "") + "-" + marque + "." + extensionVideo(fichier);
+  }
+
+  function litOctets(fichier, debut, fin) {
+    var tranche = fichier.slice(debut, fin);
+    if (typeof tranche.arrayBuffer === "function") return tranche.arrayBuffer();
+    return new Promise(function (resolve, reject) {
+      var lecteur = new FileReader();
+      lecteur.onload = function () { resolve(lecteur.result); };
+      lecteur.onerror = function () { reject(lecteur.error || new Error("lecture impossible")); };
+      lecteur.readAsArrayBuffer(tranche);
+    });
+  }
+
+  function quatreLettres(vue, p) {
+    return String.fromCharCode(vue.getUint8(p), vue.getUint8(p + 1), vue.getUint8(p + 2), vue.getUint8(p + 3));
+  }
+
+  /* Parcourt les boîtes d'un MP4 ou d'un MOV entre debut et fin :
+     rappel(type, début du contenu, fin) ; rendre false arrête le parcours. */
+  function boites(vue, debut, fin, rappel) {
+    var p = debut;
+    while (p + 8 <= fin) {
+      var taille = vue.getUint32(p), entete = 8;
+      if (taille === 1) {
+        if (p + 16 > fin) return;
+        taille = vue.getUint32(p + 8) * 4294967296 + vue.getUint32(p + 12);
+        entete = 16;
+      } else if (taille === 0) {
+        taille = fin - p;
+      }
+      if (taille < entete || p + taille > fin) return;
+      if (rappel(quatreLettres(vue, p + 4), p + entete, p + taille) === false) return;
+      p += taille;
+    }
+  }
+
+  /* Le type de la première description d'images de la piste vidéo
+     (moov > trak > mdia > minf > stbl > stsd), par exemple « avc1 ». */
+  function entreeVideo(vue) {
+    var trouvee = null;
+    boites(vue, 0, vue.byteLength, function (type, debut, fin) {
+      if (type !== "trak") return;
+      var image = false, entree = null;
+      boites(vue, debut, fin, function (t, d, f) {
+        if (t !== "mdia") return;
+        boites(vue, d, f, function (t2, d2, f2) {
+          if (t2 === "hdlr" && f2 - d2 >= 12) image = quatreLettres(vue, d2 + 8) === "vide";
+          if (t2 !== "minf") return;
+          boites(vue, d2, f2, function (t3, d3, f3) {
+            if (t3 !== "stbl") return;
+            boites(vue, d3, f3, function (t4, d4, f4) {
+              if (t4 === "stsd" && f4 - d4 >= 16) entree = quatreLettres(vue, d4 + 12);
+            });
+          });
+        });
+      });
+      if (image && entree) { trouvee = entree; return false; }
+    });
+    return trouvee;
+  }
+
+  /* Format d'image d'une vidéo : « h264 », « hevc », « av1 », « autre », ou
+     « inconnu » quand sa description est introuvable ou illisible. */
+  function formatVideo(fichier) {
+    var MOOV_MAX = 64 * 1024 * 1024;
+    function cherche(p, etapes) {
+      if (etapes > 64 || p + 8 > fichier.size) return Promise.resolve("inconnu");
+      return litOctets(fichier, p, Math.min(fichier.size, p + 16)).then(function (tampon) {
+        var vue = new DataView(tampon);
+        if (vue.byteLength < 8) return "inconnu";
+        var taille = vue.getUint32(0), entete = 8, type = quatreLettres(vue, 4);
+        if (taille === 1) {
+          if (vue.byteLength < 16) return "inconnu";
+          taille = vue.getUint32(8) * 4294967296 + vue.getUint32(12);
+          entete = 16;
+        } else if (taille === 0) {
+          taille = fichier.size - p;
+        }
+        if (taille < entete) return "inconnu";
+        if (type !== "moov") return cherche(p + taille, etapes + 1);
+        if (taille > MOOV_MAX) return "inconnu";
+        return litOctets(fichier, p + entete, Math.min(fichier.size, p + taille)).then(function (moov) {
+          var entree = entreeVideo(new DataView(moov));
+          return entree ? FORMATS_VIDEO[entree] || "autre" : "inconnu";
+        });
+      });
+    }
+    return cherche(0, 0).catch(function () { return "inconnu"; });
+  }
+
+  /* L'image de la vidéo vers sa première seconde, ses dimensions et sa durée,
+     lues par le navigateur. L'image sert d'affiche au lecteur du site : sans
+     elle, un iPhone montre un cadre noir. Une vidéo que ce navigateur ne sait
+     pas lire part quand même, sans image. */
+  function litVideo(fichier) {
+    return new Promise(function (resolve) {
+      var adresse = URL.createObjectURL(fichier);
+      var lecteur = document.createElement("video");
+      var resultat = { affiche: null, vignette: null, largeur: 0, hauteur: 0, duree: 0 };
+      var fini = false;
+      var minuterie = setTimeout(termine, ATTENTE_IMAGE_VIDEO);
+      function termine() {
+        if (fini) return;
+        fini = true;
+        clearTimeout(minuterie);
+        URL.revokeObjectURL(adresse);
+        resolve(resultat);
+      }
+      lecteur.muted = true;
+      lecteur.playsInline = true;
+      lecteur.preload = "auto";
+      lecteur.addEventListener("loadedmetadata", function () {
+        resultat.largeur = lecteur.videoWidth || 0;
+        resultat.hauteur = lecteur.videoHeight || 0;
+        resultat.duree = isFinite(lecteur.duration) ? lecteur.duration : 0;
+        try { lecteur.currentTime = resultat.duree ? Math.min(1, resultat.duree / 3) : 0; } catch (e) { termine(); }
+      });
+      lecteur.addEventListener("seeked", function () {
+        if (resultat.largeur && resultat.hauteur) {
+          try {
+            resultat.affiche = dessine(lecteur, COTE_AFFICHE, QUALITE);
+            resultat.vignette = dessine(lecteur, COTE_VIGNETTE, 0.7);
+          } catch (e) {
+            resultat.affiche = resultat.vignette = null;
+          }
+        }
+        termine();
+      });
+      lecteur.addEventListener("error", termine);
+      lecteur.src = adresse;
+    });
+  }
+
+  function attends(ms) {
+    return new Promise(function (resolve) { setTimeout(resolve, ms); });
+  }
+
+  /* Un morceau, renvoyé après une coupure passagère ou une erreur du serveur ;
+     un refus (session expirée, envoi expiré) remonte tel quel. */
+  function envoieUnMorceau(etat, numero, tranche, surProgression) {
+    function essai(n) {
+      return pub.envoieMorceau(etat.nom, etat.envoi, numero, tranche, surProgression, etat.controle).catch(function (e) {
+        if ((e && e.arrete) || etat.arrete) throw e;
+        var passager = !e || !e.statut || e.statut >= 500 || e.statut === 408 || e.statut === 429;
+        if (!passager || n >= ESSAIS_MORCEAU.length) throw e;
+        return attends(ESSAIS_MORCEAU[n]).then(function () { return essai(n + 1); });
+      });
+    }
+    return essai(0);
+  }
+
+  /* Envoie une vidéo, ou reprend son envoi là où il s'est arrêté :
+     etat = { fichier, nom, envoi, morceaux, controle, arrete }. Les morceaux
+     confirmés restent dans etat, pour une reprise sans rien renvoyer.
+     surProgression(fait, total) suit l'envoi ; rend la taille en ligne. */
+  function envoieVideo(etat, surProgression) {
+    var fichier = etat.fichier, total = fichier.size;
+    var nombre = Math.max(1, Math.ceil(total / TAILLE_MORCEAU));
+    function arret() {
+      var e = new Error("Envoi arrêté.");
+      e.arrete = true;
+      return e;
+    }
+    function suivant() {
+      if (etat.arrete) throw arret();
+      var numero = etat.morceaux.length + 1;
+      if (numero > nombre) return null;
+      var debut = (numero - 1) * TAILLE_MORCEAU;
+      var tranche = fichier.slice(debut, Math.min(total, debut + TAILLE_MORCEAU));
+      return envoieUnMorceau(etat, numero, tranche, function (parti) {
+        surProgression(debut + Math.min(parti, tranche.size), total);
+      }).then(function (r) {
+        if (!r || r.numero !== numero || !r.etag) throw new Error("Un morceau de la vidéo est revenu sans référence. Reprenez l'envoi.");
+        etat.morceaux.push({ numero: numero, etag: r.etag });
+        surProgression(Math.min(total, debut + tranche.size), total);
+        return suivant();
+      });
+    }
+    var depart = etat.envoi ? Promise.resolve() : pub.debutVideo(etat.nom, total).then(function (d) {
+      etat.envoi = d.envoi;
+      etat.morceaux = [];
+    });
+    return depart.then(function () {
+      surProgression(Math.min(total, etat.morceaux.length * TAILLE_MORCEAU), total);
+      return suivant();
+    }).then(function () {
+      if (etat.arrete) throw arret();
+      return pub.finVideo(etat.nom, etat.envoi, etat.morceaux).catch(function (e) {
+        /* Réponse perdue d'un assemblage réussi : la vidéo est déjà en ligne,
+           à la bonne taille, et l'envoi n'existe plus chez R2 (410). */
+        if (e && e.statut && e.statut < 500 && e.statut !== 410) throw e;
+        return pub.tailleVideoEnLigne(etat.nom).then(function (taille) {
+          if (taille === total) return { nom: etat.nom, taille: taille };
+          throw e;
+        });
+      });
+    }).then(function (r) { return r.taille; });
+  }
+
+  /* Les vidéos envoyées depuis cette page : celles que plus rien ne cite au
+     moment d'une publication (retirées avant d'avoir été publiées, article
+     abandonné) sont retirées de l'espace de stockage avec elle. */
+  var videosEnvoyeesIci = {};
 
   /* Jauge d'attente : appeler avec un texte et une part faite, puis sans rien
      pour la faire disparaître. */
@@ -782,8 +1030,10 @@
     } else {
       html += '<div class="lignes">' + items.map(function (it) {
         var etat = etatItem(it.chemin);
+        /* Sans photo, l'image de la vidéo. */
+        var vignette = photoValide(it.image) || photoValide(it.video_affiche);
         return '<button type="button" class="ligne" data-chemin="' + echap(it.chemin) + '">' +
-          (it.image ? '<img class="ligne-vignette" src="' + echap(urlImage(it.image)) + '" alt="" loading="lazy" decoding="async">'
+          (vignette ? '<img class="ligne-vignette" src="' + echap(urlImage(vignette)) + '" alt="" loading="lazy" decoding="async">'
             : '<span class="ligne-vignette--vide" aria-hidden="true"></span>') +
           '<span class="ligne-texte"><span class="ligne-titre">' + echap(it.titre) + "</span>" +
           '<span class="ligne-meta">' + dateFr(it.date) + (it.sous_titre ? " · " + echap(it.sous_titre) : "") + "</span></span>" +
@@ -837,6 +1087,17 @@
     /* Documents PDF joints (actualités seulement) : { src, titre, taille }. */
     var documents = (item.documents || []).filter(function (d) { return d && typeof d.src === "string"; })
       .map(function (d) { return { src: d.src, titre: d.titre || "", taille: d.taille || "" }; });
+    /* La vidéo envoyée depuis l'ordinateur : { fichier (son nom chez le
+       serveur), affiche, vignette, largeur, hauteur, taille, locale (adresse
+       du fichier choisi, pour l'aperçu, jamais enregistrée) }. */
+    var video = typeof item.video_fichier === "string" && NOM_VIDEO.test(item.video_fichier) ? {
+      fichier: item.video_fichier, affiche: photoValide(item.video_affiche),
+      largeur: parseInt(item.video_largeur, 10) || 0, hauteur: parseInt(item.video_hauteur, 10) || 0
+    } : null;
+    /* Une vidéo en préparation, en cours d'envoi, interrompue, ou en attente
+       d'un accord sur son format : l'article ne peut pas être enregistré tant
+       qu'elle n'est pas arrivée ou abandonnée. */
+    var envoiVideo = null;
 
     app.innerHTML = '<button type="button" class="retour-liste" id="btn-retour">&larr; ' + lib.titre + "</button>" +
       '<div class="editeur"><div class="editeur-form">' +
@@ -855,6 +1116,11 @@
         '<input type="file" id="ch-documents" accept="application/pdf,.pdf" multiple>' +
         '<p class="aide">Une lettre, un bon de commande, un compte rendu : chaque document est mis en ligne tel quel, ' +
         'en PDF de 10 Mo au plus, avec un lien sous l\'article. Donnez-lui un intitulé clair.</p></div>' : "") +
+      '<div class="champ"><label for="ch-video-fichier">Vidéo</label>' +
+      '<div id="zone-video"></div>' +
+      '<input type="file" id="ch-video-fichier" accept="video/mp4,video/quicktime,video/x-m4v,.mp4,.mov,.m4v">' +
+      '<p class="aide">Une vidéo montée sur votre ordinateur ou votre téléphone, en MP4 ou MOV, de 1 Go au plus : ' +
+      'elle part dès que vous la choisissez, et s\'affiche sous les photos de l\'article.</p></div>' +
       '<div class="champ"><label for="ch-video">Vidéo YouTube</label><input type="url" id="ch-video" value="' + echap(item.video || "") + '"><p class="aide">Facultatif. Collez le lien d\'une vidéo YouTube.</p></div>' +
       '<div class="champ"><label for="ch-texte">Texte</label>' +
       '<p class="etat-texte" id="etat-texte" hidden></p><textarea id="ch-texte"></textarea>' +
@@ -881,18 +1147,217 @@
     var zonePhotos = document.getElementById("liste-photos");
     var zoneDocuments = document.getElementById("liste-documents");
     var inputDocuments = document.getElementById("ch-documents");
+    var zoneVideo = document.getElementById("zone-video");
+    var inputVideo = document.getElementById("ch-video-fichier");
     var cadreApercu = document.getElementById("apercu");
     /* Des photos en préparation n'entrent dans la liste qu'à la fin : jusque-là,
        enregistrer ou quitter l'éditeur les perdrait sans un mot. */
     var enPreparation = false;
 
     function majBoutons() {
-      boutonEnregistrer.disabled = !texteCharge || enPreparation;
+      var occupe = enPreparation || envoiVideo !== null;
+      boutonEnregistrer.disabled = !texteCharge || occupe;
       refs.texte.disabled = !texteCharge;
-      [boutonRetour, boutonAnnuler, btnSupprimer, inputImages, inputDocuments].forEach(function (b) {
-        if (b) b.disabled = enPreparation;
+      [boutonRetour, boutonAnnuler, btnSupprimer, inputImages, inputDocuments, inputVideo].forEach(function (b) {
+        if (b) b.disabled = occupe;
       });
     }
+
+    /* Une vidéo qui part tient les onglets, comme des photos en préparation :
+       changer de rubrique fermerait l'éditeur au milieu de l'envoi. */
+    var tientLesOnglets = false;
+    function majVerrouVideo() {
+      var occupe = envoiVideo !== null;
+      if (occupe !== tientLesOnglets) {
+        preparations += occupe ? 1 : -1;
+        tientLesOnglets = occupe;
+        majOnglets();
+      }
+      majBoutons();
+    }
+
+    function adresseApercuVideo(v) {
+      if (v.locale) return v.locale;
+      return pub && pub.estArme() ? pub.adresseVideo(v.fichier) : "";
+    }
+
+    function rendVideo() {
+      var e = envoiVideo, html;
+      if (e && e.phase === "preparation") {
+        html = '<p class="aide aide--vide">Lecture de la vidéo…</p>';
+      } else if (e && e.phase === "envoi") {
+        html = '<div class="video-ligne video-ligne--envoi">' +
+          '<p class="video-etat" id="video-etat"></p>' +
+          '<div class="progression-piste"><div class="progression-jauge" id="video-jauge"></div></div>' +
+          '<p class="aide">Gardez cette page ouverte jusqu\'à la fin de l\'envoi.</p>' +
+          '<div class="video-boutons"><button type="button" class="btn btn--secondaire" id="btn-arrete-video">Arrêter l\'envoi</button></div></div>';
+      } else if (e && e.phase === "format") {
+        html = '<div class="video-ligne video-ligne--alerte">' +
+          '<p class="video-etat">' + (e.format === "hevc"
+            ? "Cette vidéo est enregistrée au format HEVC (celui des iPhone) : Firefox et beaucoup d'ordinateurs sous Windows ne pourront pas la lire."
+            : "Cette vidéo est enregistrée au format AV1 : les iPhone et les Mac d'avant 2023 ne pourront pas la lire.") +
+          " Pour qu'elle se lise partout, exportez-la en H.264 (dans CapCut ou l'application de votre téléphone), puis choisissez-la à nouveau.</p>" +
+          '<div class="video-boutons"><button type="button" class="btn" id="btn-video-autre">Choisir une autre vidéo</button>' +
+          '<button type="button" class="btn btn--secondaire" id="btn-video-quand-meme">Envoyer quand même</button></div></div>';
+      } else if (e && e.phase === "interrompu") {
+        html = '<div class="video-ligne video-ligne--alerte">' +
+          '<p class="video-etat">' + echap(e.message) + "</p>" +
+          '<div class="video-boutons"><button type="button" class="btn" id="btn-video-reprend">Reprendre l\'envoi</button>' +
+          '<button type="button" class="btn btn--secondaire" id="btn-video-abandonne">Abandonner cette vidéo</button></div></div>';
+      } else if (video) {
+        var adresse = adresseApercuVideo(video), affiche = urlImage(video.affiche);
+        html = '<div class="video-ligne">' +
+          (adresse ? '<video class="video-apercu" controls preload="metadata" playsinline src="' + echap(adresse) + '"' +
+            (affiche ? ' poster="' + echap(affiche) + '"' : "") + "></video>" : "") +
+          '<div class="video-champs"><p class="photo-role">Vidéo envoyée' + (video.taille ? " (" + tailleLisible(video.taille) + ")" : "") + "</p>" +
+          '<p class="aide">Elle paraîtra sur le site une fois l\'article enregistré et publié.</p>' +
+          '<button type="button" class="lien-reinit lien-reinit--danger" id="btn-retire-video">Retirer la vidéo</button></div></div>';
+      } else {
+        html = '<p class="aide aide--vide">Aucune vidéo pour le moment.</p>';
+      }
+      zoneVideo.innerHTML = html;
+      majJaugeVideo();
+      var b;
+      if ((b = document.getElementById("btn-arrete-video"))) b.addEventListener("click", arreteEnvoiVideo);
+      if ((b = document.getElementById("btn-video-quand-meme"))) b.addEventListener("click", lanceEnvoiVideo);
+      if ((b = document.getElementById("btn-video-autre"))) b.addEventListener("click", function () {
+        oublieEnvoiVideo();
+        if (typeof inputVideo.click === "function") inputVideo.click();
+      });
+      if ((b = document.getElementById("btn-video-reprend"))) b.addEventListener("click", lanceEnvoiVideo);
+      if ((b = document.getElementById("btn-video-abandonne"))) b.addEventListener("click", function () {
+        oublieEnvoiVideo();
+        toast("Vidéo abandonnée");
+      });
+      if ((b = document.getElementById("btn-retire-video"))) b.addEventListener("click", function () {
+        if (video && video.locale) URL.revokeObjectURL(video.locale);
+        video = null;
+        rendVideo();
+        apercu();
+      });
+    }
+
+    /* La jauge suit l'envoi sans redessiner le bloc : le bouton « Arrêter »
+       reste sous le doigt. */
+    function majJaugeVideo() {
+      var e = envoiVideo;
+      if (!e || e.phase !== "envoi") return;
+      var part = e.total ? Math.min(100, Math.floor((e.fait / e.total) * 100)) : 0;
+      var etat = document.getElementById("video-etat"), jauge = document.getElementById("video-jauge");
+      if (etat) etat.textContent = "Envoi de la vidéo : " + part + " % (" + tailleLisible(e.fait) + " sur " + tailleLisible(e.total) + ")";
+      if (jauge) jauge.style.width = part + "%";
+    }
+
+    /* Laisse tomber l'envoi en cours ou interrompu ; ce qui est déjà parti est
+       effacé chez le serveur. */
+    function oublieEnvoiVideo() {
+      var e = envoiVideo;
+      if (!e) return;
+      e.arrete = true;
+      if (e.controle && e.controle.annule) e.controle.annule();
+      if (e.envoi) pub.abandonVideo(e.nom, e.envoi);
+      envoiVideo = null;
+      majVerrouVideo();
+      rendVideo();
+    }
+
+    function arreteEnvoiVideo() {
+      var e = envoiVideo;
+      if (!e || e.phase !== "envoi") return;
+      e.arrete = true;
+      if (e.controle && e.controle.annule) e.controle.annule();
+    }
+
+    function lanceEnvoiVideo() {
+      var e = envoiVideo;
+      if (!e) return;
+      e.phase = "envoi";
+      e.arrete = false;
+      e.controle = {};
+      rendVideo();
+      envoieVideo(e, function (fait) {
+        e.fait = fait;
+        if (envoiVideo === e) majJaugeVideo();
+      }).then(function (taille) {
+        if (envoiVideo !== e) return;
+        var lue = e.lue || {};
+        videosEnvoyeesIci[e.nom] = true;
+        if (video && video.locale) URL.revokeObjectURL(video.locale);
+        video = {
+          fichier: e.nom, affiche: lue.affiche || null, vignette: lue.vignette || null,
+          largeur: lue.largeur || 0, hauteur: lue.hauteur || 0, taille: taille,
+          locale: URL.createObjectURL(e.fichier)
+        };
+        envoiVideo = null;
+        majVerrouVideo();
+        if (!zoneVideo.isConnected) return;
+        rendVideo();
+        apercu();
+        toast("Vidéo envoyée. Enregistrez l'article, puis publiez-le pour qu'elle paraisse sur le site.");
+      }, function (erreur) {
+        if (envoiVideo !== e) return;
+        if (erreur && erreur.arrete) {
+          oublieEnvoiVideo();
+          toast("Envoi de la vidéo arrêté");
+          return;
+        }
+        /* L'envoi a expiré chez R2 (sept jours) : il repart de zéro, une fois. */
+        if (erreur && erreur.statut === 410 && !e.reparti) {
+          e.reparti = true;
+          e.envoi = null;
+          e.morceaux = [];
+          return lanceEnvoiVideo();
+        }
+        e.phase = "interrompu";
+        e.controle = null;
+        var gardes = e.morceaux.length ? " Ce qui est déjà parti est gardé : la reprise continue là où l'envoi s'est arrêté." : "";
+        if (erreur && erreur.statut === 401) {
+          e.message = "Votre session a expiré : reconnectez-vous, puis reprenez l'envoi." + gardes;
+          rendVideo();
+          demandeReconnexion();
+          return;
+        }
+        e.message = "L'envoi de la vidéo s'est interrompu : " + String(erreur && erreur.message || "connexion perdue.")
+          .replace(/^\s+/, "") + gardes;
+        rendVideo();
+      });
+    }
+
+    inputVideo.addEventListener("change", function () {
+      var fichier = (inputVideo.files || [])[0];
+      inputVideo.value = "";
+      if (!fichier) return;
+      if (!estVideo(fichier)) {
+        toast("Ce fichier n'est pas une vidéo MP4 ou MOV" + (/^image\//.test(fichier.type || "") ? " (une photo se met dans « Photos »)" : ""));
+        return;
+      }
+      if (fichier.size > VIDEO_MAX) {
+        toast("Cette vidéo pèse " + tailleLisible(fichier.size) + " : 1 Go au plus. Exportez-la en 1080p, elle pèsera bien moins.");
+        return;
+      }
+      if (!pub.estArme() || !pub.estConnecte()) {
+        toast("L'envoi d'une vidéo demande d'être connecté à l'espace de la mairie");
+        return;
+      }
+      var e = envoiVideo = {
+        phase: "preparation", fichier: fichier, nom: nomVideo(refs.titre.value, fichier),
+        envoi: null, morceaux: [], fait: 0, total: fichier.size, lue: null, format: "inconnu"
+      };
+      majVerrouVideo();
+      rendVideo();
+      Promise.all([formatVideo(fichier), litVideo(fichier)]).then(function (deux) {
+        if (envoiVideo !== e) return;
+        e.format = deux[0];
+        e.lue = deux[1];
+        if (!zoneVideo.isConnected) return oublieEnvoiVideo();
+        if (e.format === "hevc" || e.format === "av1") {
+          e.phase = "format";
+          rendVideo();
+          return;
+        }
+        lanceEnvoiVideo();
+      });
+    });
 
     function rendPhotos() {
       var zone = zonePhotos;
@@ -984,6 +1449,14 @@
         }).join("") + "</div>";
         html += '<p class="apercu-legende">' + photos.length + " photos qui défilent"
           + (photos.length > montrees.length ? " (les " + montrees.length + " premières sont montrées ici)" : "") + "</p>";
+      }
+      /* La vidéo, à sa place sur le site : sous les photos. Une image fixe ici,
+         car l'aperçu se redessine à chaque lettre tapée ; la vidéo elle-même se
+         regarde dans le champ « Vidéo ». */
+      if (video) {
+        var image = urlImage(video.vignette || video.affiche);
+        html += '<figure class="apercu-video">' + (image ? '<img src="' + echap(image) + '" alt="" loading="lazy" decoding="async">' : "") +
+          "<figcaption>Vidéo</figcaption></figure>";
       }
       html += rendMarkdown(refs.texte.value);
       /* Les pièces jointes, comme sous l'article en ligne ; un document pas
@@ -1101,6 +1574,12 @@
         image: photos.length ? photos[0].src : null,
         alt: photos.length ? (photos[0].alt || "").trim() || null : null,
         photos: photos.slice(1).map(function (ph) { return { src: ph.src, alt: (ph.alt || "").trim() }; }),
+        /* Toujours présents, même vides : une vidéo retirée doit l'emporter sur
+           celle de la version en ligne. */
+        video_fichier: video ? video.fichier : null,
+        video_affiche: video && video.affiche ? video.affiche : null,
+        video_largeur: video && video.largeur ? video.largeur : null,
+        video_hauteur: video && video.hauteur ? video.hauteur : null,
         video: (refs.video.value || "").trim() || null,
         texte: refs.texte.value
       };
@@ -1163,6 +1642,7 @@
 
     rendPhotos();
     rendDocuments();
+    rendVideo();
     majBoutons();
 
     if (texteCharge) {
@@ -1569,6 +2049,18 @@
         if (ph.alt) lignes.push("    alt: " + yTexte(ph.alt));
       });
     }
+    /* La vidéo envoyée : son nom chez le serveur, l'image de sa première
+       seconde (une photo du site, déposée comme les autres) et ses dimensions. */
+    if (typeof valeurs.video_fichier === "string" && NOM_VIDEO.test(valeurs.video_fichier)) {
+      lignes.push("video_fichier: " + yTexte(valeurs.video_fichier));
+      var affiche = extraitPhoto(valeurs.video_affiche, valeurs.titre + " video", fichiers);
+      if (affiche) lignes.push("video_affiche: " + yTexte(affiche));
+      var largeur = parseInt(valeurs.video_largeur, 10), hauteur = parseInt(valeurs.video_hauteur, 10);
+      if (largeur > 0 && hauteur > 0) {
+        lignes.push("video_largeur: " + largeur);
+        lignes.push("video_hauteur: " + hauteur);
+      }
+    }
     if (valeurs.video) lignes.push("video: " + yTexte(valeurs.video));
     var documents = (valeurs.documents || []).map(function (d) {
       return { src: extraitPhoto(d.src, d.titre || valeurs.titre, fichiers, true), titre: d.titre, taille: d.taille };
@@ -1745,9 +2237,26 @@
       if (suppressions.indexOf(chemin) === -1) suppressions.push(chemin);
     });
 
+    /* Même règle pour les vidéos, rangées à part chez le serveur : celles des
+       anciennes valeurs des éléments touchés, et celles envoyées depuis cette
+       page, que plus rien ne citera. Le serveur les retire après
+       l'enregistrement seulement. */
+    var videosCitees = {};
+    videosDe(mediasEnVue()).forEach(function (n) { videosCitees[n] = true; });
+    var videosRetirees = [];
+    var anciennesVideos = [];
+    Object.keys(surcouche.modifies).forEach(function (c) {
+      if (!bloquees["m:" + c] && !estSupprime(c)) anciennesVideos = anciennesVideos.concat(videosDe(enLigne(c)));
+    });
+    retires.forEach(function (c) { anciennesVideos = anciennesVideos.concat(videosDe(enLigne(c))); });
+    anciennesVideos.concat(Object.keys(videosEnvoyeesIci)).forEach(function (nom) {
+      if (!videosCitees[nom] && videosRetirees.indexOf(nom) === -1) videosRetirees.push(nom);
+    });
+
     return {
       fichiers: fichiers,
       suppressions: suppressions,
+      videosRetirees: videosRetirees,
       resume: resume,
       entrees: entrees,
       ecrits: ecrits,
@@ -1781,14 +2290,30 @@
   /* Tout ce qui sera encore cité une fois la publication faite : le site, les
      publications pas encore en ligne et le brouillon, y compris ses entrées
      qui ne partent pas. */
+  function mediasEnVue() {
+    return [RUBRIQUES.map(listeFusionnee),
+      Object.assign({}, reglagesPublies("accueil"), surcouche.reglages.accueil || {}),
+      surcouche.modifies];
+  }
+
   function mediasCites() {
-    var liste = [];
-    RUBRIQUES.forEach(function (r) { mediasDe(listeFusionnee(r), liste); });
-    mediasDe(Object.assign({}, reglagesPublies("accueil"), surcouche.reglages.accueil || {}), liste);
-    mediasDe(surcouche.modifies, liste);
     var cites = {};
-    liste.forEach(function (src) { cites[src] = true; });
+    mediasDe(mediasEnVue()).forEach(function (src) { cites[src] = true; });
     return cites;
+  }
+
+  /* Les vidéos citées par une valeur, à toute profondeur : le nom, chez le
+     serveur, porté par chaque champ video_fichier. */
+  function videosDe(v, liste) {
+    liste = liste || [];
+    if (Array.isArray(v)) v.forEach(function (x) { videosDe(x, liste); });
+    else if (v && typeof v === "object") {
+      Object.keys(v).forEach(function (k) {
+        if (k === "video_fichier") { if (typeof v[k] === "string" && NOM_VIDEO.test(v[k])) liste.push(v[k]); }
+        else videosDe(v[k], liste);
+      });
+    }
+    return liste;
   }
 
   /* Tous les chemins de contenu déjà pris : ceux du site, ceux qu'il aura une
@@ -2108,12 +2633,15 @@
         return window.GapreePublication.publie({
           message: changements.message,
           fichiers: textes.concat(deposees),
-          suppressions: changements.suppressions
+          suppressions: changements.suppressions,
+          videosRetirees: changements.videosRetirees
         });
       });
     }).then(function (reponse) {
       progression(null);
       publicationEnCours = false;
+      /* Les vidéos retirées par le serveur n'ont plus à être suivies. */
+      changements.videosRetirees.forEach(function (nom) { delete videosEnvoyeesIci[nom]; });
       var operations = retraitsApresPublication(changements.entrees);
       /* « Inchangé » : le site portait déjà exactement ce contenu, rien à suivre. */
       if (reponse && reponse.inchange) {
@@ -2305,7 +2833,7 @@
      chaque panneau des Réglages, qui reçoit une saisie est noté ; un
      enregistrement fait depuis lui, ou un changement de vue, l'efface.       */
   var QUESTION_SAISIE = "Ce que vous avez saisi n'est pas enregistré et sera perdu. Quitter quand même ?";
-  var GESTES_D_EDITION = "[data-retire], [data-monte], [data-descend], [data-retire-document], #btn-retire-photo, #btn-ajout-horaire";
+  var GESTES_D_EDITION = "[data-retire], [data-monte], [data-descend], [data-retire-document], #btn-retire-photo, #btn-retire-video, #btn-ajout-horaire";
   var zonesModifiees = [];
   var zoneDuGeste = null;
 
