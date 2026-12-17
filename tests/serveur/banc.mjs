@@ -192,19 +192,169 @@ export class FauxGitHub {
   }
 }
 
+/* ------------------------------------------------------- faux espace R2 */
+
+/* Ce que fait R2 pour ce serveur (documentation lue le 17/12/2026) : envoi en
+   plusieurs morceaux, tous de même taille sauf le dernier, de 5 Mo au moins
+   (plancher réduit par morceauMin pour garder des tests légers) ; envoi
+   inconnu refusé (« NoSuchUpload ») ; lecture par plages et conditions
+   passées en Headers ; plage au-delà de la fin refusée ; suppression d'une
+   liste de noms. */
+export class FauxR2 {
+  constructor(options) {
+    this.objets = new Map();
+    this.envois = new Map();
+    this.morceauMin = (options && options.morceauMin) || 1024;
+    this.appels = [];
+    this.pannes = [];
+    this.n = 0;
+  }
+  panne(op) {
+    const p = this.pannes.find((x) => x.quand(op));
+    if (p) throw new Error(p.erreur || "panne simulée de R2");
+  }
+  objet(nom) {
+    const o = this.objets.get(nom);
+    return {
+      key: nom, size: o.octets.length, etag: o.etag, httpEtag: '"' + o.etag + '"',
+      httpMetadata: o.httpMetadata, customMetadata: o.customMetadata,
+      writeHttpMetadata(h) { if (o.httpMetadata.contentType) h.set("Content-Type", o.httpMetadata.contentType); }
+    };
+  }
+  pose(nom, octets) {
+    const b = Buffer.from(octets);
+    this.objets.set(nom, { octets: b, etag: createHash("md5").update(b).digest("hex"), httpMetadata: { contentType: "video/mp4" }, customMetadata: {} });
+  }
+  async head(nom) {
+    this.appels.push(["head", nom]);
+    this.panne("head");
+    return this.objets.has(nom) ? this.objet(nom) : null;
+  }
+  async get(nom, options) {
+    this.appels.push(["get", nom]);
+    this.panne("get");
+    if (!this.objets.has(nom)) return null;
+    const o = this.objets.get(nom), r = this.objet(nom), opts = options || {};
+    if (opts.onlyIf instanceof Headers) {
+      const attendu = opts.onlyIf.get("If-None-Match");
+      if (attendu && (attendu === r.httpEtag || attendu === "*")) return r;
+    }
+    let debut = 0, fin = o.octets.length;
+    const plage = opts.range instanceof Headers ? opts.range.get("Range") : null;
+    if (plage) {
+      const m = /^bytes=(\d*)-(\d*)$/.exec(plage);
+      if (!m) throw new Error("InvalidRange");
+      if (m[1] === "") debut = Math.max(0, o.octets.length - Number(m[2]));
+      else {
+        debut = Number(m[1]);
+        if (m[2] !== "") fin = Math.min(o.octets.length, Number(m[2]) + 1);
+      }
+      /* plageHorsFinEntiere : comme R2 sur le banc local, une plage après la
+         fin rend la vidéo entière au lieu d'une erreur. */
+      if (debut >= o.octets.length) {
+        if (!this.plageHorsFinEntiere) throw new Error("InvalidRange: the requested range is not satisfiable");
+        debut = 0;
+        fin = o.octets.length;
+      }
+      r.range = { offset: debut, length: fin - debut };
+    }
+    r.body = new Blob([o.octets.subarray(debut, fin)]).stream();
+    return r;
+  }
+  async delete(noms) {
+    this.appels.push(["delete", [].concat(noms)]);
+    this.panne("delete");
+    for (const n of [].concat(noms)) this.objets.delete(n);
+  }
+  async createMultipartUpload(nom, options) {
+    this.appels.push(["debut", nom]);
+    this.panne("debut");
+    /* Un identifiant d'envoi porte des caractères à encoder dans une adresse. */
+    const uploadId = "envoi+" + (++this.n) + "/=";
+    this.envois.set(uploadId, { nom, morceaux: new Map(), options: options || {} });
+    return { key: nom, uploadId };
+  }
+  resumeMultipartUpload(nom, uploadId) {
+    const r2 = this;
+    const envoi = () => {
+      const e = r2.envois.get(uploadId);
+      if (!e || e.nom !== nom) throw new Error("NoSuchUpload: the specified multipart upload does not exist");
+      return e;
+    };
+    return {
+      key: nom, uploadId,
+      async uploadPart(numero, corps) {
+        r2.appels.push(["morceau", nom, numero]);
+        r2.panne("morceau");
+        const e = envoi();
+        const octets = corps && typeof corps.getReader === "function"
+          ? Buffer.from(await new Response(corps).arrayBuffer()) : Buffer.from(corps);
+        const etag = createHash("md5").update(octets).digest("hex");
+        e.morceaux.set(numero, { octets, etag });
+        return { partNumber: numero, etag };
+      },
+      async complete(parties) {
+        r2.appels.push(["fin", nom]);
+        r2.panne("fin");
+        const e = envoi();
+        const morceaux = parties.map((p) => {
+          const m = e.morceaux.get(p.partNumber);
+          if (!m || m.etag !== p.etag) throw new Error("InvalidPart: one or more of the specified parts could not be found");
+          return m;
+        });
+        morceaux.forEach((m, i) => {
+          if (i === morceaux.length - 1) return;
+          if (m.octets.length < r2.morceauMin) throw new Error("EntityTooSmall");
+          if (m.octets.length !== morceaux[0].octets.length) throw new Error("InvalidPart: all non-trailing parts must have the same length");
+        });
+        const octets = Buffer.concat(morceaux.map((m) => m.octets));
+        r2.objets.set(nom, {
+          octets, etag: createHash("md5").update(octets).digest("hex") + "-" + morceaux.length,
+          httpMetadata: e.options.httpMetadata || {}, customMetadata: e.options.customMetadata || {}
+        });
+        r2.envois.delete(uploadId);
+        return r2.objet(nom);
+      },
+      async abort() {
+        r2.appels.push(["abandon", nom]);
+        envoi();
+        r2.envois.delete(uploadId);
+      }
+    };
+  }
+}
+
 /* --------------------------------------------------- serveur et requêtes */
 
 export const serveur = (await import(new URL("../../serveur/src/index.js", import.meta.url))).default;
 
-export function nouveauBanc(fichiers) {
+/* options.sansVideos : serveur d'avant l'espace R2 (liaison VIDEOS absente). */
+export function nouveauBanc(fichiers, options) {
   const github = new FauxGitHub(fichiers);
   globalThis.fetch = (url, init) => github.repond(url, init);
   const kv = new FauxKV();
+  const r2 = new FauxR2();
   const env = {
     COMPTES: kv, DEPOT: "proprietaire/depot", BRANCHE: "main",
     ORIGINES: "https://gapree.com", JETON_GITHUB: "faux-jeton-de-banc"
   };
-  return { github, kv, env };
+  if (!(options && options.sansVideos)) env.VIDEOS = r2;
+  return { github, kv, r2, env };
+}
+
+/* Requête au corps brut (un morceau de vidéo), ou sans corps (lecture d'une
+   vidéo) : rend la réponse elle-même, en-têtes compris. */
+export async function appelBrut(env, methode, chemin, octets, options) {
+  const o = options || {};
+  const entetes = Object.assign({ Origin: "https://gapree.com" }, o.entetes || {});
+  if (o.jeton) entetes.Authorization = "Bearer " + o.jeton;
+  if (octets) {
+    entetes["Content-Type"] = "application/octet-stream";
+    entetes["Content-Length"] = String(octets.length);
+  }
+  return serveur.fetch(new Request("https://banc.invalid" + chemin, {
+    method: methode, headers: entetes, body: octets || undefined
+  }), env);
 }
 
 /* Adresse fictive d'un compte du banc, sur un domaine réservé. */

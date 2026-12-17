@@ -15,7 +15,9 @@ nouveau mot de passe, une réinitialisation ou un compte retiré puis recréé l
 changent, et les sessions qui portent l'ancien sont refusées. S'y ajoutent,
 pendant 30 jours, les comptes rendus d'échec de publication (voir plus bas).
 Rien d'autre, et rien qui touche aux autres projets du compte Cloudflare qui
-l'héberge.
+l'héberge. À part, dans l'espace R2 `gapree-videos` (liaison `VIDEOS`), les
+vidéos que la mairie met en ligne depuis le 17/12/2026 : trop lourdes pour le
+dépôt du site, elles y sont déposées par morceaux et servies par ce serveur.
 
 ## Ce que fait le serveur
 
@@ -31,7 +33,16 @@ l'héberge.
 | `DELETE /utilisateurs?email=` | gestionnaire | Retire un accès. Personne ne peut retirer le sien. |
 | `POST /journal` | connecté | Reçoit le compte rendu d'un échec vécu dans l'espace d'administration. |
 | `POST /televerser` | connecté | Dépose des photos ou des documents sans rien publier, dans les emplacements permis ci-dessous. |
-| `POST /publier` | connecté | Écrit tous les changements dans le dépôt, en un seul enregistrement. |
+| `POST /publier` | connecté | Écrit tous les changements dans le dépôt, en un seul enregistrement, puis retire de R2 les vidéos de `videosRetirees` (que plus rien ne cite), après l'enregistrement seulement. |
+| `POST /video/debut` | connecté | Ouvre l'envoi d'une vidéo (`{ nom, taille }`, 1 Go au plus) ; refuse un nom déjà pris. Rend `{ nom, envoi }`. |
+| `POST /video/morceau?nom=&envoi=&numero=` | connecté | Reçoit un morceau, en octets bruts (32 Mo au plus ; l'espace envoie 8 Mo). Rend `{ numero, etag }`. Envoi expiré ou inconnu : 410. |
+| `POST /video/fin` | connecté | Assemble les morceaux (`{ nom, envoi, morceaux: [{ numero, etag }] }`). Rend `{ nom, taille }`. |
+| `POST /video/abandon` | connecté | Abandonne un envoi en cours. |
+| `GET` ou `HEAD /videos/<nom>` | tout le monde | Sert la vidéo, entière ou par plages (`Range`), comme le demande le lecteur du navigateur ; ne lit jamais le stockage des comptes. |
+
+Noms de vidéo permis : minuscules, chiffres et tirets, puis `.mp4`, `.m4v` ou `.mov`
+(101 caractères avant l'extension au plus). Une vidéo est servie en `video/mp4`, gardée
+un an en cache (un nom ne resert jamais).
 
 Emplacements permis, en écriture : `_actualites/`, `_talents/`, `_elus/` (fichiers `.md`),
 `_data/accueil.yml`, `_data/mairie.yml`, `assets/img/` (photos) et `assets/docs/` (PDF),
@@ -81,6 +92,11 @@ wrangler secret put JETON_GITHUB
 
 # 5. créer le premier compte, celui de la mairie
 node amorcer.mjs mairie.gapree@wanadoo.fr
+
+# 6. (vous) créer l'espace des vidéos, AVANT de mettre en ligne un serveur
+#    qui le cite : tableau de bord Cloudflare, R2, « Create bucket », nom
+#    gapree-videos, emplacement automatique, classe Standard. Sans lui, la
+#    mise en ligne du serveur échoue.
 ```
 
 Enfin, reporter l'adresse rendue par `wrangler deploy` dans
@@ -132,6 +148,19 @@ la racine du dépôt, avec Node 24 et sans rien installer :
 ```bash
 node --test 'tests/serveur/*.test.mjs'
 ```
+
+## Vidéos : limites de R2 (documentation lue le 17/12/2026)
+
+- Morceaux de 5 Mo au moins, tous de la même taille sauf le dernier, 10 000 au plus ;
+  un envoi inachevé est effacé par R2 sept jours après son ouverture.
+- Une requête vers un Worker porte 100 Mo au plus (offres Free et Pro) : d'où les
+  morceaux, et non un envoi d'un seul tenant.
+- Gratuit jusqu'à 10 Go stockés par mois, un million d'écritures et dix millions de
+  lectures par mois ; au-delà, 0,0185 $ par Go et par mois. La sortie de données
+  (le visionnage) est gratuite.
+- Une vidéo envoyée puis abandonnée avant toute publication, sur un navigateur
+  qui ne publie plus ensuite, reste dans R2 sans être citée : sans adresse
+  publiée, elle ne se voit nulle part et ne coûte presque rien.
 
 ## Coût
 

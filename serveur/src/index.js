@@ -7,7 +7,9 @@
 
    Rien de personnel n'y est stocké : les comptes de la mairie, leurs sessions,
    30 jours de comptes rendus d'échec (sans adresse), et une clé qui ne sait
-   faire qu'une chose, écrire dans le dépôt du site.                          */
+   faire qu'une chose, écrire dans le dépôt du site. À part, dans l'espace R2
+   « gapree-videos », les vidéos que la mairie met en ligne : trop lourdes pour
+   le dépôt, elles sont servies par ce serveur (depuis le 17/12/2026).        */
 
 const ITERATIONS = 100000;   // maximum accepté par le runtime Cloudflare
 const DUREE_SESSION = 12 * 3600;        // secondes
@@ -27,6 +29,27 @@ const LOT_MAX = 24 * 1024 * 1024;
    message parlant à tort d'une clé devenue invalide. */
 const BLOBS_EN_PARALLELE = 3;
 const PAUSE_ENTRE_GROUPES = 1200;       // millisecondes, soit 150 photos par minute
+
+/* Les vidéos envoyées depuis l'espace d'administration (décision David du
+   17/12/2026, à la demande de la mairie : une vidéo montée sous CapCut, que
+   YouTube bloquait pour les droits de sa musique). Elles ne passent pas par le
+   dépôt : une vidéo pèse des dizaines, voire des centaines de mégaoctets, quand
+   GitHub refuse tout fichier de plus de 100 Mo et que GitHub Pages plafonne le
+   site entier à 1 Go. Elles vont dans l'espace R2 « gapree-videos » (liaison
+   VIDEOS), envoyées par morceaux, et ce serveur les sert lui-même, par plages,
+   à l'adresse /videos/<nom>. */
+const VIDEO = /^[a-z0-9][a-z0-9-]{0,100}\.(mp4|m4v|mov)$/;
+const VIDEO_MAX = 1024 * 1024 * 1024;   // 1 Go par vidéo
+/* R2 veut des morceaux de 5 Mo au moins, tous de la même taille sauf le
+   dernier (documentation de R2, lue le 17/12/2026) ; l'espace envoie 8 Mo à la
+   fois. 32 Mo laissent de la marge, loin des 100 Mo qu'une requête peut porter
+   chez Cloudflare. */
+const MORCEAU_MAX = 32 * 1024 * 1024;
+const MORCEAUX_MAX = 10000;             // plafond de R2
+/* MP4, M4V et MOV se lisent tous comme du MP4 : Firefox refuse une vidéo
+   annoncée en video/quicktime, alors qu'il lit le même fichier annoncé en MP4. */
+const TYPE_VIDEO = "video/mp4";
+const GARDE_VIDEO = "public, max-age=31536000, immutable";   // un nom ne resert jamais
 
 function patiente(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -516,6 +539,102 @@ async function publie(env, changements) {
   return { commit: nouveauCommit.sha };
 }
 
+/* ---------------------------------------------------------------- vidéos */
+
+/* Lecture d'une vidéo, ouverte à tous comme le reste du site. Le lecteur du
+   navigateur demande la vidéo par plages (« Range ») : sans elles, impossible
+   d'avancer dans une vidéo, et Safari refuse de la lire. */
+async function sertVideo(requete, env, nom) {
+  const introuvable = () => new Response("Vidéo introuvable.", {
+    status: 404,
+    headers: { "Content-Type": "text/plain; charset=utf-8", "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" }
+  });
+  if (requete.method !== "GET" && requete.method !== "HEAD") {
+    return new Response(null, { status: 405, headers: { Allow: "GET, HEAD" } });
+  }
+  if (!env.VIDEOS || !VIDEO.test(nom)) return introuvable();
+  const entetes = new Headers({
+    "Accept-Ranges": "bytes",
+    "Access-Control-Allow-Origin": "*",
+    "Cache-Control": GARDE_VIDEO,
+    "Content-Type": TYPE_VIDEO,
+    "X-Content-Type-Options": "nosniff"
+  });
+  if (requete.method === "HEAD") {
+    const tete = await env.VIDEOS.head(nom);
+    if (!tete) return introuvable();
+    entetes.set("ETag", tete.httpEtag);
+    entetes.set("Content-Length", String(tete.size));
+    return new Response(null, { status: 200, headers: entetes });
+  }
+  const plage = requete.headers.get("Range");
+  let objet;
+  try {
+    objet = await env.VIDEOS.get(nom, plage ? { range: requete.headers, onlyIf: requete.headers } : { onlyIf: requete.headers });
+  } catch (e) {
+    /* Une plage qui commence après la fin de la vidéo : refusée par R2. */
+    const debutDemande = /^bytes=(\d+)-/.exec(plage || "");
+    const tete = debutDemande ? await env.VIDEOS.head(nom) : null;
+    if (tete && +debutDemande[1] >= tete.size) {
+      entetes.set("Content-Range", "bytes */" + tete.size);
+      return new Response(null, { status: 416, headers: entetes });
+    }
+    throw e;
+  }
+  if (!objet) return introuvable();
+  entetes.set("ETag", objet.httpEtag);
+  if (!("body" in objet) || !objet.body) {
+    /* Condition non remplie : le navigateur a déjà cette version, ou en attend une autre. */
+    const dejaVue = requete.headers.has("If-None-Match") || requete.headers.has("If-Modified-Since");
+    return new Response(null, { status: dejaVue ? 304 : 412, headers: entetes });
+  }
+  /* Une plage qui commence après la fin : R2 peut aussi la servir entière
+     (constaté sur le banc local) ; le navigateur doit recevoir un refus. */
+  const debutDemande = /^bytes=(\d+)-/.exec(plage || "");
+  if (debutDemande && +debutDemande[1] >= objet.size) {
+    try { const fin = objet.body.cancel(); if (fin && fin.catch) fin.catch(() => {}); } catch (e) { /* rien à lire */ }
+    entetes.set("Content-Range", "bytes */" + objet.size);
+    return new Response(null, { status: 416, headers: entetes });
+  }
+  if (plage && objet.range) {
+    const debut = objet.range.offset || 0;
+    const longueur = objet.range.length !== undefined ? objet.range.length : objet.size - debut;
+    entetes.set("Content-Range", "bytes " + debut + "-" + (debut + longueur - 1) + "/" + objet.size);
+    return new Response(objet.body, { status: 206, headers: entetes });
+  }
+  return new Response(objet.body, { status: 200, headers: entetes });
+}
+
+/* Les noms d'un envoi en cours : vérifiés avant tout appel à R2. */
+function verifieEnvoiVideo(nom, idEnvoi) {
+  if (!VIDEO.test(nom)) throw refus("Nom de vidéo refusé : " + String(nom).slice(0, 120) + ".", 400);
+  if (typeof idEnvoi !== "string" || !idEnvoi || idEnvoi.length > 2048) {
+    throw refus("Envoi de vidéo illisible. Choisissez la vidéo à nouveau.", 400);
+  }
+}
+
+/* R2 ne connaît plus cet envoi : il a expiré (sept jours) ou a été abandonné.
+   Seul un nouvel envoi complet peut repartir. */
+const envoiPerdu = (e) => /NoSuchUpload|upload.*(not found|does not exist)|10024/i.test(String(e && e.message || e));
+
+/* Retire de l'espace R2 les vidéos que la publication ne cite plus (article
+   supprimé, vidéo retirée ou remplacée), après l'enregistrement seulement : une
+   publication refusée ne retire rien. Une vidéo déjà absente, c'est le résultat
+   voulu ; un nom illisible est ignoré, jamais une raison de refuser la
+   publication (leçon de la suppression sans objet du 10/09/2026). */
+async function retireVideos(env, noms) {
+  const liste = (Array.isArray(noms) ? noms : []).filter((n) => typeof n === "string" && VIDEO.test(n)).slice(0, 100);
+  if (!liste.length || !env.VIDEOS) return 0;
+  try {
+    await env.VIDEOS.delete(liste);
+    console.log("vidéos retirées : " + liste.join(", "));
+    return liste.length;
+  } catch (e) {
+    console.log("vidéos non retirées (" + liste.join(", ") + ") : " + String(e && e.message || e).slice(0, 300));
+    return 0;
+  }
+}
+
 /* ------------------------------------------------- comptes rendus d'échec */
 
 /* Les journaux de Cloudflare ne gardent que 3 jours sur l'offre gratuite :
@@ -566,6 +685,14 @@ export default {
     let session = null;
     let envoi = null;
     try {
+      /* --- vidéos, en lecture : publiques, sans session ni stockage lu ----- */
+      const video = /^\/videos\/([^/]+)$/.exec(chemin);
+      if (video) {
+        let nom = "";
+        try { nom = decodeURIComponent(video[1]); } catch (e) { nom = ""; }
+        return await sertVideo(requete, env, nom);
+      }
+
       /* --- connexion ---------------------------------------------------- */
       if (chemin === "/connexion" && requete.method === "POST") {
         const corps = await requete.json();
@@ -721,6 +848,93 @@ export default {
         return reponse({ fichiers: await televerse(env, fichiers) }, 200, requete, env);
       }
 
+      /* --- vidéos : dépôt par morceaux, avant publication ------------------
+         Une vidéo part dès qu'elle est choisie dans l'éditeur, en morceaux de
+         8 Mo : un morceau perdu se renvoie seul, et la jauge avance pendant
+         l'envoi. Elle n'apparaît sur le site qu'une fois l'article publié. */
+      if (chemin.startsWith("/video/") && requete.method === "POST") {
+        if (!env.VIDEOS) {
+          throw refus("L'envoi de vidéos n'est pas encore installé sur le serveur. Prévenez la personne qui a installé le site.", 503);
+        }
+
+        if (chemin === "/video/debut") {
+          const corps = await requete.json();
+          const nom = String(corps.nom || "");
+          const taille = Number(corps.taille);
+          envoi = { nom: nom.slice(0, 120), taille };
+          if (!VIDEO.test(nom)) throw refus("Nom de vidéo refusé : " + nom.slice(0, 120) + ".", 400);
+          if (!(taille > 0) || taille > VIDEO_MAX) {
+            throw refus("Cette vidéo dépasse 1 Go. Exportez-la en 1080p : elle pèsera bien moins.", 413);
+          }
+          if (await env.VIDEOS.head(nom)) throw refus("Une vidéo porte déjà ce nom. Choisissez-la à nouveau.", 409);
+          const multipart = await env.VIDEOS.createMultipartUpload(nom, {
+            httpMetadata: { contentType: TYPE_VIDEO, cacheControl: GARDE_VIDEO },
+            customMetadata: { compte: await libelleCompte(session.compte.email) }
+          });
+          return reponse({ nom, envoi: multipart.uploadId }, 200, requete, env);
+        }
+
+        if (chemin === "/video/morceau") {
+          const nom = url.searchParams.get("nom") || "";
+          const idEnvoi = url.searchParams.get("envoi") || "";
+          const numero = Number(url.searchParams.get("numero"));
+          const longueur = parseInt(requete.headers.get("Content-Length") || "", 10);
+          envoi = { nom: nom.slice(0, 120), numero, longueur };
+          verifieEnvoiVideo(nom, idEnvoi);
+          if (!Number.isInteger(numero) || numero < 1 || numero > MORCEAUX_MAX) {
+            throw refus("Numéro de morceau de vidéo illisible.", 400);
+          }
+          if (!(longueur > 0)) throw refus("Morceau de vidéo vide ou de taille inconnue.", 411);
+          if (longueur > MORCEAU_MAX) throw refus("Morceau de vidéo trop lourd pour être envoyé en une fois.", 413);
+          let morceau;
+          try {
+            morceau = await env.VIDEOS.resumeMultipartUpload(nom, idEnvoi).uploadPart(numero, requete.body);
+          } catch (e) {
+            console.log("morceau " + numero + " de " + nom + " refusé : " + String(e && e.message || e).slice(0, 300));
+            if (envoiPerdu(e)) throw refus("L'envoi de la vidéo a expiré. Choisissez-la à nouveau.", 410);
+            throw refus("Un morceau de la vidéo n'est pas arrivé. L'envoi va reprendre à partir de lui.", 502);
+          }
+          return reponse({ numero: morceau.partNumber, etag: morceau.etag }, 200, requete, env);
+        }
+
+        if (chemin === "/video/fin") {
+          const corps = await requete.json();
+          const nom = String(corps.nom || "");
+          const idEnvoi = corps.envoi;
+          const morceaux = Array.isArray(corps.morceaux) ? corps.morceaux : [];
+          envoi = { nom: nom.slice(0, 120), morceaux: morceaux.length };
+          verifieEnvoiVideo(nom, idEnvoi);
+          if (!morceaux.length || morceaux.length > MORCEAUX_MAX
+            || morceaux.some((m, i) => !m || m.numero !== i + 1 || typeof m.etag !== "string" || !m.etag || m.etag.length > 200)) {
+            throw refus("La liste des morceaux de la vidéo est illisible. Choisissez-la à nouveau.", 400);
+          }
+          let objet;
+          try {
+            objet = await env.VIDEOS.resumeMultipartUpload(nom, idEnvoi)
+              .complete(morceaux.map((m) => ({ partNumber: m.numero, etag: m.etag })));
+          } catch (e) {
+            console.log("assemblage de " + nom + " refusé : " + String(e && e.message || e).slice(0, 300));
+            if (envoiPerdu(e)) throw refus("L'envoi de la vidéo a expiré. Choisissez-la à nouveau.", 410);
+            throw refus("La vidéo n'a pas pu être assemblée. Choisissez-la à nouveau.", 502);
+          }
+          if (objet.size > VIDEO_MAX) {
+            await env.VIDEOS.delete(nom);
+            throw refus("Cette vidéo dépasse 1 Go. Exportez-la en 1080p : elle pèsera bien moins.", 413);
+          }
+          return reponse({ nom, taille: objet.size }, 200, requete, env);
+        }
+
+        if (chemin === "/video/abandon") {
+          const corps = await requete.json().catch(() => ({}));
+          const nom = String(corps.nom || "");
+          envoi = { nom: nom.slice(0, 120) };
+          verifieEnvoiVideo(nom, corps.envoi);
+          /* Envoi déjà fini ou expiré : il n'y a plus rien à abandonner. */
+          try { await env.VIDEOS.resumeMultipartUpload(nom, corps.envoi).abort(); } catch (e) { /* rien à faire */ }
+          return reponse({ ok: true }, 200, requete, env);
+        }
+      }
+
       /* --- publication --------------------------------------------------- */
       if (chemin === "/publier" && requete.method === "POST") {
         if (tropLourd(requete)) {
@@ -735,8 +949,12 @@ export default {
           fichiers: changements.fichiers,
           suppressions: changements.suppressions
         });
-        return reponse(resultat.inchange ? { ok: true, inchange: true } : { ok: true, commit: resultat.commit },
-          200, requete, env);
+        /* « Inchangé » compte aussi : c'est souvent le réessai d'une publication
+           réussie dont la réponse s'est perdue, et un retrait déjà fait ne coûte rien. */
+        const videosRetirees = await retireVideos(env, changements.videosRetirees);
+        const resultatEnvoye = resultat.inchange ? { ok: true, inchange: true } : { ok: true, commit: resultat.commit };
+        if (videosRetirees) resultatEnvoye.videosRetirees = videosRetirees;
+        return reponse(resultatEnvoye, 200, requete, env);
       }
 
       return erreur("Adresse inconnue.", 404, requete, env);
@@ -744,7 +962,7 @@ export default {
       const statut = (e && e.statut) || 500;
       const donnees = { erreur: String(e && e.message || e) };
       if (e && Array.isArray(e.conflits)) donnees.conflits = e.conflits;
-      if (session && (chemin === "/publier" || chemin === "/televerser")) {
+      if (session && (chemin === "/publier" || chemin === "/televerser" || chemin.startsWith("/video/"))) {
         await garde(env, session, {
           route: chemin, statut, erreur: donnees.erreur, conflits: donnees.conflits,
           github: (e && e.github) || null, envoi
