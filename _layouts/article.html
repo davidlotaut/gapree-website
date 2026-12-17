@@ -22,6 +22,7 @@ layout: default
     {% if page.alt %}<figcaption>{{ page.alt }}</figcaption>{% endif %}
   </figure>
   {% endif %}
+  {% if page.video_fichier %}{% include video.html %}{% endif %}
   {% if page.video %}{% include youtube.html url=page.video %}{% endif %}
   <div class="prose">
 {{ content }}

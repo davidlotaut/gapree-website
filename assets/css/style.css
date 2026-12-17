@@ -581,6 +581,38 @@ button:focus-visible {
   border-radius: var(--radius);
 }
 
+/* Vidéo envoyée depuis l'espace d'administration : elle garde sa forme,
+   horizontale ou verticale, centrée et jamais plus haute que l'écran. */
+.video-fichier {
+  margin: 1.4rem 0 1.8rem;
+}
+
+.video-fichier video {
+  display: block;
+  margin: 0 auto;
+  max-width: 100%;
+  border-radius: var(--radius);
+  background: var(--encre);
+}
+
+.video-fichier--horizontale video {
+  width: 100%;
+  height: auto;
+  max-height: 80vh;
+}
+
+.video-fichier--verticale video {
+  width: auto;
+  height: min(80vh, 720px);
+}
+
+.video-fichier--sans-format video {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  max-height: 80vh;
+}
+
 .prose {
   max-width: min(100%, 92ch);
   font-size: inherit;

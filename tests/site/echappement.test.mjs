@@ -15,6 +15,7 @@ const GABARITS = [
   "_includes/galerie.html",
   "_includes/photo-vue.html",
   "_includes/youtube.html",
+  "_includes/video.html",
   "_layouts/default.html",
   "_layouts/page.html",
   "_layouts/article.html",

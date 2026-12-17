@@ -7,6 +7,11 @@ timezone: Europe/Paris
 url: "https://gapree.com"
 baseurl: ""
 
+# Adresse des vidéos envoyées depuis l'espace d'administration : elles ne sont pas
+# dans le dépôt, le serveur d'administration les sert depuis son espace de stockage
+# (décision David du 17/12/2026). Une page ajoute le nom de sa vidéo à la fin.
+videos: "https://gapree-admin.david-lotaut.workers.dev/videos/"
+
 markdown: kramdown
 # Un retour à la ligne tapé dans un texte reste un retour à la ligne sur le site,
 # comme dans l'aperçu de l'éditeur (GitHub Pages laisse surcharger ce réglage).

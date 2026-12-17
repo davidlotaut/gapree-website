@@ -1,0 +1,21 @@
+{%- comment -%}
+  Vidéo envoyée depuis l'espace d'administration (décision David du
+  17/12/2026). Elle ne vit pas dans le dépôt : le serveur d'administration la
+  sert depuis son espace de stockage, à l'adresse site.videos suivie de son nom.
+  Ses dimensions donnent au lecteur sa forme avant le chargement : une vidéo
+  verticale (téléphone) prend la hauteur de l'écran sans s'étirer en largeur.
+  Son image d'affiche évite le cadre noir des iPhone.
+{%- endcomment -%}
+{%- assign largeur = page.video_largeur | plus: 0 -%}
+{%- assign hauteur = page.video_hauteur | plus: 0 -%}
+{%- if largeur > 0 and hauteur > 0 -%}
+  {%- if hauteur > largeur -%}{%- assign forme = "verticale" -%}{%- else -%}{%- assign forme = "horizontale" -%}{%- endif -%}
+{%- else -%}
+  {%- assign forme = "sans-format" -%}
+{%- endif -%}
+{%- assign adresse = site.videos | append: page.video_fichier -%}
+<figure class="video-fichier video-fichier--{{ forme }}">
+  <video controls preload="metadata" playsinline{% if forme != "sans-format" %} width="{{ largeur }}" height="{{ hauteur }}"{% endif %}{% if page.video_affiche %} poster="{{ page.video_affiche | relative_url }}"{% endif %} src="{{ adresse }}" aria-label="Vidéo : {{ page.title | escape }}">
+    <a href="{{ adresse }}">Voir la vidéo</a>
+  </video>
+</figure>
