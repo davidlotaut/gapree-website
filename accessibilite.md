@@ -45,6 +45,7 @@ Les contenus listés ci-dessous ne sont pas accessibles pour les raisons suivant
 - La plupart des photos publiées dans les actualités n'ont pas de description : un lecteur d'écran ne peut pas dire ce qu'elles montrent.
 - Certains documents sont publiés sous forme d'image, comme le bon de commande des pièges à frelons asiatiques : leur texte n'est pas lisible par un lecteur d'écran. La mairie vous en donne le contenu sur simple demande, par courriel ou par téléphone.
 - Les documents PDF joints aux actualités ne sont pas vérifiés : ils peuvent ne pas être accessibles, en particulier quand ce sont des documents numérisés.
+- Les vidéos publiées dans les actualités n'ont ni sous-titres ni transcription : leur son n'est pas accessible aux personnes sourdes ou malentendantes, ni leurs images aux personnes aveugles. La mairie vous en donne le contenu sur simple demande.
 
 ### Dérogations pour charge disproportionnée
 

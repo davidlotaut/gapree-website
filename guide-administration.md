@@ -52,7 +52,7 @@ Après « Publier sur le site », il affiche « Publication en cours… » penda
 3. Renseignez le titre, la date, les photos et le texte. L'aperçu à droite montre le résultat au fur et à mesure : un retour à la ligne tapé s'affiche aussi sur le site, et une adresse web collée y devient un lien.
 4. Pour les photos : cliquez sur « Choisir des fichiers » et sélectionnez-en autant que vous voulez d'un coup. La première illustre l'article dans les listes ; les suivantes défilent à côté d'elle dans l'article. Les flèches permettent de changer l'ordre. Remplissez pour chaque photo le champ « Description, lue aux personnes malvoyantes » : ce qu'elle montre, en une phrase. Si elle montre un document (affiche, bon de commande), recopiez aussi son texte dans l'article.
 5. Pour joindre un document (bon de commande, lettre, compte rendu, procès-verbal) : utilisez « Documents à télécharger (PDF) » et donnez-lui un intitulé. Il apparaîtra dans l'article sous la forme d'un lien « Télécharger ». Un document ne doit pas dépasser 10 Mo.
-6. Pour une vidéo : mettez-la d'abord en ligne sur YouTube, puis collez son lien dans le champ « Vidéo YouTube ».
+6. Pour une vidéo : dans le champ « Vidéo », cliquez sur « Choisir un fichier » et sélectionnez-la (MP4 ou MOV, 1 Go au plus, telle qu'elle sort de CapCut ou du téléphone). Elle part aussitôt : une jauge suit l'envoi, gardez la page ouverte jusqu'au bout. Une fois arrivée, elle se regarde dans le champ ; elle s'affichera sous les photos de l'article. Dites en quelques lignes, dans le texte de l'article, ce que montre la vidéo : c'est ce que liront les personnes qui ne peuvent ni la voir ni l'entendre. Une vidéo déjà sur YouTube peut aussi se mettre par son lien, dans le champ « Vidéo YouTube ».
 7. Cliquez sur « Enregistrer ».
 8. Cliquez sur « Publier sur le site », en haut, et confirmez.
 
@@ -105,7 +105,9 @@ Quelqu'un quitte la mairie, ou un mot de passe a traîné sur un papier : retire
 ## Bon à savoir
 
 - Les photos sont réduites automatiquement avant l'envoi : inutile de les retoucher. Seul un fichier de plus de 60 Mo est refusé. Les photos au format paysage rendent mieux dans les cartes.
-- Les vidéos ne sont pas stockées sur le site : elles doivent être sur YouTube, seul le lien est collé ici.
+- Une vidéo envoyée depuis l'ordinateur est gardée à part, chez le service qui héberge l'espace d'administration : elle ne passe ni par YouTube ni par ses contrôles. Retirée de l'article, ou avec l'article supprimé, elle disparaît à la publication.
+- Si l'envoi d'une vidéo s'interrompt (connexion perdue), un bouton « Reprendre l'envoi » le continue là où il s'est arrêté, sans tout renvoyer.
+- Une vidéo filmée par un iPhone est souvent au format HEVC, que Firefox et beaucoup d'ordinateurs sous Windows ne savent pas lire : l'espace le signale. Exportez-la plutôt en H.264 depuis CapCut ou l'application du téléphone.
 - Si vous fermez la page, ou changez d'onglet, en laissant une saisie ou des modifications non publiées, l'espace vous prévient, sauf sur iPhone et iPad, où le navigateur ne le permet pas : enregistrez avant de quitter. Les modifications enregistrées vous attendent à votre retour, sur le même ordinateur et dans le même navigateur. Avec Safari (iPhone, iPad, Mac), publiez-les dans la semaine : au-delà de sept jours sans passer sur gapree.com, Safari peut les effacer.
 - « Annuler les modifications non publiées » efface ce qui n'a pas encore été envoyé. Ce qui est déjà publié n'est pas touché.
 - Une publication ne supprime jamais l'historique : chaque version du site est conservée et peut être rétablie.

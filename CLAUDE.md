@@ -2,18 +2,19 @@
 
 # gapree-website : site officiel de la commune de Gâprée
 
-Site Jekyll de Gâprée (Orne, ~140 habitants), en ligne sur **https://gapree.com**. Suivi : fiche `memory_project_gapree-website`. Revue adversariale du 05-06/10/2026 : registre `~/Desktop/ClaudeCode/general/revues-adversariales/2026-10-05-gapree-website-site-et-administration/` (80 défauts, 54 corrigés et contre-vérifiés).
+Site Jekyll de Gâprée (Orne, ~140 habitants), en ligne sur **https://gapree.com**. Suivi : fiche `memory_project_gapree-website`. Revue adversariale du 05-06/10/2026 : registre `~/Desktop/ClaudeCode/projects/revues-adversariales/2026-10-05-gapree-website-site-et-administration/` (80 défauts, 54 corrigés et contre-vérifiés).
 
 ## Commandes
 - Tests : `node tests/index.js` depuis la racine (Node 24, aucune dépendance) ; `node --test tests/` échoue sous Node 24. Les tests vivent sous `tests/<lot>/`, exclus de Jekyll.
 - Dev local : Jekyll n'est pas installé sur le Mac, la vérité c'est le build GitHub Pages
 - Contenu : collections `_actualites/`, `_talents/`, `_elus/`, données dans `_data/`, pièces jointes dans `assets/docs/`
 - Serveur d'administration : `cd ~ && wrangler deploy --config <dépôt>/serveur/wrangler.toml` (lancé depuis `~`, wrangler lit le `CLOUDFLARE_API_TOKEN` de `~/.env` ; il n'est PAS connecté en OAuth). `--dry-run` valide la configuration sans rien envoyer.
+- Banc local du serveur, vidéos comprises : depuis un dossier de travail (jamais le dépôt, ni `~`), `wrangler dev --config <dépôt>/serveur/wrangler.toml --local --port 8787 --persist-to <dossier>/etat --var JETON_GITHUB:faux --var ORIGINES:http://localhost:8899` (KV et R2 simulés, persistés hors du dépôt) ; un compte d'essai s'écrit par `wrangler kv key put "compte:<adresse>" '<json>' --binding COMPTES --local --persist-to <dossier>/etat --config …` (même calcul que `amorcer.mjs`), et l'espace construit (front matter retiré, `{{ site.time }}` remplacé, `config.js` vers `http://localhost:8787`) se sert par `python3 -m http.server 8899`.
 
 ## Le serveur d'administration
 `serveur/` est un Worker Cloudflare (**gapree-admin**) avec un KV `COMPTES` et une liaison de limitation de débit `LIMITE_CONNEXIONS`. Il porte les comptes de la mairie et la clé d'écriture GitHub, qui ne descend jamais dans le navigateur. `admin/config.js` porte son adresse : vider ce fichier remet tout en démonstration locale.
 
-Routes : `/televerser` dépose photos et PDF sans rien publier, `/publier` assemble tout en un seul enregistrement, `/utilisateurs` gère les accès, `/journal` reçoit les comptes rendus d'échec (gardés 30 jours dans le KV, clés `journal:…`).
+Routes : `/televerser` dépose photos et PDF sans rien publier, `/publier` assemble tout en un seul enregistrement (puis retire de R2 les vidéos que plus rien ne cite), `/utilisateurs` gère les accès, `/journal` reçoit les comptes rendus d'échec (gardés 30 jours dans le KV, clés `journal:…`), `/video/debut|morceau|fin|abandon` reçoit une vidéo par morceaux de 8 Mo, et `GET /videos/<nom>` la sert à tous, par plages. Les vidéos vivent dans l'espace R2 `gapree-videos` (liaison `VIDEOS`), jamais dans le dépôt.
 
 ## Pièges
 - **Ordre de mise en ligne** : le serveur d'abord, le site ensuite, et jamais de retour arrière du seul serveur. L'espace d'administration réuni face à l'ancien serveur voit ses retraits ignorés.
@@ -30,13 +31,14 @@ Routes : `/televerser` dépose photos et PDF sans rien publier, `/publier` assem
 - **Historique réécrit le 06/10/2026** (adresses des gestionnaires retirées des messages, remplacées par « compte » et 8 caractères de l'empreinte SHA-256 de l'adresse). Les identifiants de commits d'avant cette date ne sont plus valables : correspondance dans le registre de la revue (`brut/correspondance-sha.txt`).
 - Site public d'une commune : ton institutionnel, zéro mention technique en front (règle UI). Mentions légales et page d'accessibilité en ligne depuis le 06/10, à faire valider par la maire (nom du délégué à la protection des données à obtenir).
 - Ne jamais inventer de contenu de commune : le vrai vient de la mairie, via Camille Antoni.
+- **Vidéos (17/12/2026)** : l'espace R2 `gapree-videos` doit exister AVANT toute mise en ligne d'un serveur qui le cite (sinon `wrangler deploy` échoue), et le jeton de `~/.env` n'a aucun droit R2 (ni KV) : créer, lister ou vider l'espace se fait au tableau de bord Cloudflare. Les morceaux font tous 8 Mo sauf le dernier (R2 refuse des morceaux inégaux ou de moins de 5 Mo). Le banc local de R2 sert une plage au-delà de la fin en entier : le serveur la refuse lui-même (416). Une vidéo HEVC (iPhone) est signalée avant l'envoi : Firefox et beaucoup de Windows ne la lisent pas.
 - Le dépôt n'est plus le seul à écrire (la mairie publie depuis l'espace d'administration) : toujours `git pull --rebase` avant de pousser.
 
 ## Dernier état (fiche mémoire versée le 21/11/2026)
 
 Site vitrine de la commune de **Gâprée** (Orne, ~140 hab.), projet pour un client de David (intermédiaire avec la mairie). Refonte complète le 13/07/2026 sur brief : « site très simple, grosse photo, 3 onglets (actualités, nos talents, nous contacter), administrable par la mairie ».
 
-- **Local** : `~/Desktop/ClaudeCode/general/gapree-website/` ; repo `davidlotaut/gapree-website` (public)
+- **Local** : `~/Desktop/ClaudeCode/archive/projects/gapree-website/` (archivé le 21/11/2026) ; repo `davidlotaut/gapree-website` (public)
 - **Live** : **https://gapree.com** depuis le 04/09/2026 (Pages legacy build sur main, racine ; l'ancienne adresse davidlotaut.github.io/gapree-website/ redirige)
 - **Stack** : Jekyll natif GitHub Pages (zéro Action custom), zéro JS public, fonte Barlow Condensed auto-hébergée. Design : plaque d'entrée d'agglomération (blanc/liseré rouge) comme signature, palette bocage (craie/vert prairie/ardoise), cartes-avis avec bloc-date.
 - **Phase 13/07 (dépassée depuis le 04/09, voir plus bas) : démo SANS AUCUNE authentification** : site public ouvert ET `/admin/` ouvert à tous. Ne PAS re-proposer de mot de passe/login pour cette phase ; « l'espace d'authentification poussé » viendra à la mise en service. `mode_dev: true` ne pilote que le noindex.
@@ -431,3 +433,12 @@ Déclenchée par un message de Camille du 05/10 (11h37) : un portrait d'élu ne 
 Damien Raimbourg, fils de la maire Laëtitia Raimbourg et associé de RGAA Tracker (rgaa-tracker.com, suivi de conformité RGAA avec analyse de pertinence), a demandé par un appel de Nicolas Huguenin quelle solution se trouve derrière le message vu par sa mère à l'ajout d'une image. Réponse envoyée par David le 07/11 à 14 h 32 depuis messor (« Site de Gâprée : le message sur les images », texte du brouillon inchangé) : pas d'outil tiers, un rappel écrit pour le site (`admin/app.js`, ajouté le 05/10), qui ne contrôle que le champ vide de la photo principale, sans bloquer ; aucun audit RGAA, site déclaré non conforme.
 
 ⚠ Mesuré le 07/11 sur origin/main : **1 photo décrite sur 123 dans les actualités**, et les trois articles publiés après le 06/10 n'ont aucune description malgré le rappel. Chiffre laissé hors du mail. Le plan d'actions de la page accessibilité prévoit de décrire les photos déjà publiées d'ici la fin de 2026.
+
+## Vidéo envoyée depuis l'ordinateur (17/12/2026)
+
+Demande de Camille (appel du 17/12/2026, classé dans `5. Réunions/Messor Capital/`) : son montage CapCut de l'arbre de Noël était bloqué par YouTube pour les droits de la musique ; David : « je fais la mise à jour », et Camille essaie ensuite elle-même. Sur les droits, David a répondu « on s'en fout des droits » ; le risque pour la mairie (une musique protégée diffusée sans licence sur le site d'une commune) lui a été signalé le 17/12/2026.
+
+- **Hors du dépôt** : une vidéo pèse des dizaines ou des centaines de Mo (GitHub refuse 100 Mo par fichier, Pages plafonne le site à 1 Go). Elle part dès qu'elle est choisie, en morceaux de 8 Mo, vers l'espace R2 `gapree-videos`, par le serveur d'administration ; un morceau perdu est renvoyé deux fois (1 s, puis 3 s), ensuite « Reprendre l'envoi » continue là où l'envoi s'est arrêté ; 1 Go au plus ; MP4, M4V ou MOV.
+- **L'article ne garde que** `video_fichier` (le nom chez le serveur), `video_affiche` (image de la première seconde, une photo du dépôt comme les autres) et `video_largeur`/`video_hauteur` (la forme du lecteur avant chargement). Le site lit la vidéo à `site.videos` (`_config.yml`) suivi de son nom, sous les photos, avant un éventuel lien YouTube (`_includes/video.html`).
+- **Retrait** : une vidéo que plus rien ne cite (retirée, remplacée, article supprimé, ou envoyée puis abandonnée depuis la même page) part de R2 avec la publication, après l'enregistrement seulement (`videosRetirees`). Une vidéo abandonnée sur une page qui ne publie plus ensuite reste dans R2, sans adresse publiée.
+- **Vérifié avant mise en ligne** : 263 tests ; banc local (vrai serveur sous `wrangler dev`, R2 simulé, vrai Chrome sans fenêtre) : vidéo H.264 de 20 Mo envoyée en trois morceaux et identique à l'octet, jauge, lecture et saut au milieu servis en 206, vidéo verticale à description en fin de fichier, avertissement sur un vrai fichier HEVC, page publique sans défilement de côté de 320 à 1 440 points.

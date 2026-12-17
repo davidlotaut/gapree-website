@@ -25,7 +25,7 @@ Courriel : {{ site.data.mairie.email }}
 
 Le site est hébergé par GitHub Pages, un service de GitHub, Inc., 88 Colin P. Kelly Jr. Street, San Francisco, CA 94107, États-Unis. Téléphone : +1 877 448 4820.
 
-L'espace d'administration, réservé aux personnes chargées de mettre le site à jour, s'appuie sur un service hébergé par Cloudflare, Inc., 101 Townsend Street, San Francisco, CA 94107, États-Unis. Téléphone : +1 650 319 8930.
+L'espace d'administration, réservé aux personnes chargées de mettre le site à jour, s'appuie sur un service hébergé par Cloudflare, Inc., 101 Townsend Street, San Francisco, CA 94107, États-Unis. Téléphone : +1 650 319 8930. Ce service garde et diffuse aussi les vidéos que la mairie met en ligne.
 
 ## Données personnelles
 
@@ -39,7 +39,7 @@ La commune de Gâprée est responsable des données personnelles que publie ce s
 
 **Ce que l'hébergeur enregistre.** Le site lui-même ne dépose aucun cookie et n'utilise aucun outil de mesure d'audience. Comme pour tout site hébergé par GitHub Pages, GitHub enregistre l'adresse IP de chaque visiteur dans ses journaux techniques, pour la sécurité de son service, et les conserve selon ses propres règles. GitHub, Inc. est une société établie aux États-Unis, certifiée au cadre de protection des données entre l'Union européenne et les États-Unis (Data Privacy Framework).
 
-**Vidéos.** Quand un article contient une vidéo, elle est diffusée par le lecteur YouTube de Google, en mode « confidentialité avancée » (youtube-nocookie.com) : l'affichage de l'article transmet votre adresse IP à Google, et la lecture de la vidéo relève des règles de confidentialité de Google.
+**Vidéos.** Une vidéo mise en ligne par la mairie est diffusée par le service de Cloudflare qui héberge l'espace d'administration : sa lecture transmet votre adresse IP à Cloudflare, qui l'enregistre dans ses journaux techniques pour la sécurité de son service, sans cookie. Cloudflare, Inc. est une société établie aux États-Unis, certifiée au cadre de protection des données entre l'Union européenne et les États-Unis (Data Privacy Framework). Quand un article contient une vidéo YouTube, elle est diffusée par le lecteur YouTube de Google, en mode « confidentialité avancée » (youtube-nocookie.com) : l'affichage de l'article transmet votre adresse IP à Google, et la lecture de la vidéo relève des règles de confidentialité de Google.
 
 **Vos droits.** Vous pouvez accéder aux données qui vous concernent, les faire rectifier ou effacer, vous opposer à leur publication ou en demander la limitation. Pour exercer ces droits, ou pour joindre le délégué à la protection des données, écrivez à la mairie, qui transmet votre demande au délégué de la commune. Si, après avoir écrit à la mairie, vous estimez que vos droits ne sont pas respectés, vous pouvez adresser une réclamation à la CNIL (Commission nationale de l'informatique et des libertés) : en ligne sur [https://www.cnil.fr/fr/plaintes](https://www.cnil.fr/fr/plaintes), ou par courrier au Service des plaintes de la CNIL, 3 place de Fontenoy, 75007 Paris.
 
