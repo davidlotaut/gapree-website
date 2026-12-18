@@ -39,4 +39,5 @@ documents:
 ---
 Tout a commencé en 2014 : chaque année, la commune crée un bulletin municipal retraçant la vie et les évènements qui la font vivre.
 Certains les ont gardés en format papier, et d'autres n'étaient pas encore arrivés dans la commune. 
-Afin de les immortaliser, vous les trouverez ci-joints.
+Celui de 2026 est arrivé dans vos boîtes aux lettres.
+Quand aux précédents, les voici immortalisés en pièces jointes à cette actualité.
